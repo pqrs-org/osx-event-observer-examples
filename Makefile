@@ -13,10 +13,6 @@ all:
 	make -C nsevent-example
 	make -C nsview-example
 
-.PHONY: vendor
-vendor:
-	$(MAKE) -C vendor
-
 clean:
 	make -C cgeventtap-example clean
 	make -C iokit-hid-report-example clean

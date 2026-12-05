@@ -1,8 +1,5 @@
-.PHONY: all update
-
-all:
-	node vendor-package-manager/src/cli.ts vendor
+.PHONY: update
 
 update:
 	git submodule update --init --remote --checkout -- vendor-package-manager
-	$(MAKE) all
+	node vendor-package-manager/src/cli.ts vendor

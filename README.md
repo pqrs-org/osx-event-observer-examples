@@ -75,17 +75,7 @@
 ### Refreshing vendored dependencies
 
 The examples build using the files checked into `vendor/vendor/`.
-To regenerate them, install Node.js 22.18 or newer and Git, then run these commands from the repository root.
-
-```shell
-git submodule update --init vendor/vendor-package-manager
-make vendor
-```
-
-The submodule pins vendor-package-manager and its catalog.
-The project selects packages in `vendor/pqrs-vendor-lock.json`.
-
-To update vendor-package-manager to the latest commit on its upstream default branch and regenerate the vendored files, run:
+Run the following command from the repository root.
 
 ```shell
 make -C vendor update

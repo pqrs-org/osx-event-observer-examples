@@ -1,7 +1,8 @@
-all:
-	rm -fr vendor
-	cmake -S . -B build
-	cmake --build build
+.PHONY: all update
 
-clean:
-	rm -fr build vendor
+all:
+	node vendor-package-manager/src/cli.ts vendor
+
+update:
+	git submodule update --init --remote --checkout -- vendor-package-manager
+	$(MAKE) all

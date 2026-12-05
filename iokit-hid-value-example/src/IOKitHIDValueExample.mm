@@ -4,7 +4,6 @@
 #include <pqrs/osx/iokit_hid_device_events_monitor.hpp>
 #include <pqrs/osx/iokit_hid_manager.hpp>
 #include <pqrs/osx/iokit_hid_value.hpp>
-#include <pqrs/weakify.h>
 
 @interface IOKitHIDValueExample ()
 
@@ -140,24 +139,24 @@
 }
 
 - (void)updateEventStrings:(NSString*)string {
-  @weakify(self);
+  __weak IOKitHIDValueExample* weakSelf = self;
   dispatch_async(
       dispatch_get_main_queue(),
       ^{
-        @strongify(self);
-        if (!self) {
+        IOKitHIDValueExample* strongSelf = weakSelf;
+        if (!strongSelf) {
           return;
         }
 
-        self.counter += 1;
+        strongSelf.counter += 1;
 
-        [self.eventStrings addObject:[NSString stringWithFormat:@"%06ld    %@", self.counter, string]];
+        [strongSelf.eventStrings addObject:[NSString stringWithFormat:@"%06ld    %@", strongSelf.counter, string]];
 
-        while (self.eventStrings.count > 16) {
-          [self.eventStrings removeObjectAtIndex:0];
+        while (strongSelf.eventStrings.count > 16) {
+          [strongSelf.eventStrings removeObjectAtIndex:0];
         }
 
-        self.text.stringValue = [self.eventStrings componentsJoinedByString:@"\n"];
+        strongSelf.text.stringValue = [strongSelf.eventStrings componentsJoinedByString:@"\n"];
       });
 }
 

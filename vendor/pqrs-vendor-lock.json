@@ -4,6 +4,5 @@
   "pqrs_osx_autorelease_pool",
   "pqrs_osx_iokit_hid_device_events_monitor",
   "pqrs_osx_iokit_hid_manager",
-  "pqrs_osx_iokit_hid_value",
-  "pqrs_weakify"
+  "pqrs_osx_iokit_hid_value"
 ]

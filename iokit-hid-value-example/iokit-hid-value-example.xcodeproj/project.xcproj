@@ -1,0 +1,86 @@
+{
+  "default-configuration": "Release",
+  "configurations": [
+    "Debug",
+    "Release",
+  ],
+  "localizations": {
+    "development": "en",
+    "supported": [
+      "Base",
+    ],
+  },
+  "files": [
+    {
+      "kind": "group",
+      "name": "iokit-hid-value-example",
+      "children": [
+        { "path": "src/AppDelegate.h" },
+        { "path": "src/AppDelegate.mm", "target-membership": [ "iokit-hid-value-example/compile-sources" ] },
+        { "path": "src/IOKitHIDValueExample.h" },
+        { "path": "src/IOKitHIDValueExample.mm", "target-membership": [ "iokit-hid-value-example/compile-sources" ] },
+        { "path": "src/main.m", "target-membership": [ "iokit-hid-value-example/compile-sources" ] },
+        { "path": "Resources/MainMenu.xib", "target-membership": [ "iokit-hid-value-example/resources" ] },
+        { "path": "Resources/Assets.xcassets", "target-membership": [ "iokit-hid-value-example/resources" ] },
+        { "path": "Resources/Info.plist" },
+      ],
+    }, {
+      "kind": "group",
+      "name": "Vendor",
+      "children": [
+        { "path": "../vendor/vendor/src/pqrs/osx/autorelease_pool/PQRSOSXAutoreleasePoolImpl.m", "target-membership": [ { "build-phase": "iokit-hid-value-example/compile-sources", "arguments": "-fno-objc-arc" } ] },
+      ],
+    }, {
+      "kind": "group",
+      "name": "Products",
+      "children": [
+        { "path": "<PRODUCTS>/iokit-hid-value-example.app", "id": "B983A248B38384528A1D78AB", "type": "wrapper.application", "index": false },
+      ],
+    },
+  ],
+  "targets": [
+    {
+      "name": "iokit-hid-value-example",
+      "id": "CAAA8DB063FC779C7F04155C",
+      "product": "Products/iokit-hid-value-example.app",
+      "product-type": "application",
+      "build-phases": [
+        "compile-sources",
+        "resources",
+      ],
+      "build-settings": {
+        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+        "CLANG_CXX_LANGUAGE_STANDARD": "c++23",
+        "CLANG_ENABLE_OBJC_ARC": "YES",
+        "CODE_SIGNING_ALLOWED": "NO",
+        "ENABLE_HARDENED_RUNTIME": "YES",
+        "GCC_TREAT_WARNINGS_AS_ERRORS": "YES",
+        "GCC_WARN_INHIBIT_ALL_WARNINGS": "NO",
+        "GENERATE_INFOPLIST_FILE": "NO",
+        "HEADER_SEARCH_PATHS": "$(PROJECT_DIR)/../vendor/vendor/include",
+        "INFOPLIST_FILE": "Resources/Info.plist",
+        "LD_RUNPATH_SEARCH_PATHS": "@executable_path/../Frameworks",
+        "MACOSX_DEPLOYMENT_TARGET": "13.0",
+        "OTHER_CFLAGS": "-Wall",
+        "OTHER_LDFLAGS": [
+          "-framework",
+          "Cocoa",
+          "-framework",
+          "IOKit",
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "org.pqrs.osx-observer-examples.iokit-hid-value-example",
+        "PRODUCT_NAME": "iokit-hid-value-example",
+        "SDKROOT": "macosx",
+        "SWIFT_VERSION": "5.0",
+      },
+    },
+  ],
+  "build-settings": {
+    "ARCHS": [
+      "arm64",
+      "x86_64",
+    ],
+    "CLANG_ENABLE_MODULES": "YES",
+  },
+  "last-upgrade": "27.3",
+}

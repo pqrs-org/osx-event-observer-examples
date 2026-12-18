@@ -34,3 +34,7 @@ Temporary Items
 # End of https://www.gitignore.io/api/macos
 
 # ============================================================
+
+# Xcode build output
+build_xcode/
+**/xcuserdata/

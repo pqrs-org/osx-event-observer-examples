@@ -32,45 +32,45 @@
 
 ## System requirements
 
+### Running the apps
+
 - macOS 13.0 or later
+
+### Building the apps
+
+- macOS 26.6 or later
+- Xcode 27.3 or later
 
 ---
 
 ## Building example apps
 
-### Requirements
+Open the `.xcodeproj` in the example directory you want to build or run.
 
-- CMake (`brew install cmake`)
+To build all six apps from Terminal without signing them:
 
-### Steps
+```shell
+make
+```
 
-1.  Find your codesign identity if you have one.<br />
-    (Skip this step if you don't have your codesign identity.)
+To build and run one app, for example:
 
-    ```shell
-    security find-identity -p codesigning -v | grep 'Developer ID Application'
-    ```
+```shell
+make -C cgeventtap-example run
+```
 
-    The result is as follows.
+To package the apps in `dist/osx-event-observer-examples.dmg`:
 
-    ```text
-    1) 8D660191481C98F5C56630847A6C39D95C166F22 "Developer ID Application: Fumihiko Takayama (G43BCU2T37)"
-    ```
+```shell
+make dist
+```
 
-    Your codesign identity is `8D660191481C98F5C56630847A6C39D95C166F22` in the above case.
+To sign the apps and notarize the DMG, set a valid Developer ID Application identity and run:
 
-2.  Set environment variable to use your codesign identity.<br />
-    (Skip this step if you don't have your codesign identity.)
-
-    ```shell
-    export PQRS_ORG_CODE_SIGN_IDENTITY=8D660191481C98F5C56630847A6C39D95C166F22
-    ```
-
-3.  Build `dist/osx-event-observer-examples.dmg` by the following command on terminal.
-
-    ```shell
-    make dist
-    ```
+```shell
+export PQRS_ORG_CODE_SIGN_IDENTITY=<identity-hash>
+make notarized-dmg
+```
 
 ### Refreshing vendored dependencies
 

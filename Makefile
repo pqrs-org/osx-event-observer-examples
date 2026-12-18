@@ -5,43 +5,29 @@ CLANG_FORMAT_FILES = \
         '*.cpp' \
         ':(exclude)vendor/**'
 
+EXAMPLES = \
+        cgeventtap-example \
+        iokit-hid-report-example \
+        iokit-hid-value-example \
+        nsapplication-example \
+        nsevent-example \
+        nsview-example
+BUILD_DIR = $(CURDIR)/build_xcode
+
 all:
-	make -C cgeventtap-example
-	make -C iokit-hid-report-example
-	make -C iokit-hid-value-example
-	make -C nsapplication-example
-	make -C nsevent-example
-	make -C nsview-example
+	@for example in $(EXAMPLES); do \
+		$(MAKE) -C "$$example" all || exit $$?; \
+	done
 
 clean:
-	make -C cgeventtap-example clean
-	make -C iokit-hid-report-example clean
-	make -C iokit-hid-value-example clean
-	make -C nsapplication-example clean
-	make -C nsevent-example clean
-	make -C nsview-example clean
+	rm -rf "$(BUILD_DIR)"
 
-dist: clean all
+dist: all
 	rm -rf osx-event-observer-examples
 	mkdir -p osx-event-observer-examples
-	rsync -aH \
-		cgeventtap-example/build_xcode/Release/cgeventtap-example.app \
-		osx-event-observer-examples
-	rsync -aH \
-		iokit-hid-report-example/build_xcode/Release/iokit-hid-report-example.app \
-		osx-event-observer-examples
-	rsync -aH \
-		iokit-hid-value-example/build_xcode/Release/iokit-hid-value-example.app \
-		osx-event-observer-examples
-	rsync -aH \
-		nsapplication-example/build_xcode/Release/nsapplication-example.app \
-		osx-event-observer-examples
-	rsync -aH \
-		nsevent-example/build_xcode/Release/nsevent-example.app \
-		osx-event-observer-examples
-	rsync -aH \
-		nsview-example/build_xcode/Release/nsview-example.app \
-		osx-event-observer-examples
+	@for example in $(EXAMPLES); do \
+		rsync -aH "$(BUILD_DIR)/Release/$$example.app" osx-event-observer-examples/ || exit $$?; \
+	done
 	bash ./scripts/codesign.sh osx-event-observer-examples
 	hdiutil create -nospotlight osx-event-observer-examples.dmg -srcfolder osx-event-observer-examples -fs 'Journaled HFS+'
 	rm -rf osx-event-observer-examples
@@ -49,10 +35,12 @@ dist: clean all
 	mv osx-event-observer-examples.dmg dist
 
 notarize:
-	xcrun notarytool \
-		submit dist/osx-event-observer-examples.dmg \
-		--keychain-profile "pqrs.org notarization" \
-		--wait
+	@result=$$(mktemp); trap 'rm -f "$$result"' EXIT; \
+		xcrun notarytool \
+			submit dist/osx-event-observer-examples.dmg \
+			--keychain-profile "pqrs.org notarization" \
+			--wait --output-format json > "$$result" && \
+		jq -er 'if .status == "Accepted" then "Notarization \(.id): \(.status)" else error("Notarization \(.id): \(.status)") end' "$$result"
 	$(MAKE) staple
 	say "notarization completed"
 
@@ -62,11 +50,24 @@ staple:
 check-staple:
 	xcrun stapler validate dist/osx-event-observer-examples.dmg
 
-notarized-dmg: dist notarize
+notarized-dmg:
+	@test -n "$$(bash ./scripts/get-codesign-identity.sh)" || { echo "Set PQRS_ORG_CODE_SIGN_IDENTITY to a valid Developer ID Application identity." >&2; exit 1; }
+	$(MAKE) dist
+	$(MAKE) notarize
 
 .PHONY: format
-format: clang-format swift-format swiftlint
+format: clang-format swift-format swiftlint xcode-project-format markdown-format
 	clang-format -i -- vendor/pqrs-vendor-lock.json
+
+.PHONY: xcode-project-format
+xcode-project-format:
+	@for example in $(EXAMPLES); do \
+		xcrun xcprojformatter --update "$$example/$$example.xcodeproj" || exit $$?; \
+	done
+
+.PHONY: markdown-format
+markdown-format:
+	git ls-files -z -- '*.md' | xargs -0 prettier --write
 
 clang-format:
 	git ls-files -z -- $(CLANG_FORMAT_FILES) | xargs -0 clang-format -i

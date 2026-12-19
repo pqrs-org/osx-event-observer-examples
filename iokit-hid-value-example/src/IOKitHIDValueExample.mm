@@ -75,7 +75,6 @@
       }
 
       auto m = std::make_shared<pqrs::osx::iokit_hid_device_events_monitor>(pqrs::dispatcher::extra::get_shared_dispatcher(),
-                                                                            pqrs::cf::run_loop_thread::extra::get_shared_run_loop_thread(),
                                                                             *device_ptr);
       (*self.monitors)[registry_entry_id] = m;
 
@@ -147,10 +146,10 @@
 }
 
 - (void)terminateIOKitHIDValueExample {
+  // Stop manager callbacks before releasing monitors and their subscriptions.
+  self.hidManager = nullptr;
   self.monitorSubscriptions->clear();
   self.monitors->clear();
-
-  self.hidManager = nullptr;
 }
 
 - (void)updateEventStrings:(NSString*)string {

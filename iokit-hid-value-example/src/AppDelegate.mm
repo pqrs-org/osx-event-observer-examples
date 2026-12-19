@@ -3,6 +3,7 @@
 #include <pqrs/cf/run_loop_thread.hpp>
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/osx/autorelease_pool.hpp>
+#include <pqrs/osx/iokit_hid_device_events_monitor.hpp>
 #include <pqrs/osx/iokit_service_monitor.hpp>
 
 @interface AppDelegate ()
@@ -19,10 +20,9 @@
 
   pqrs::dispatcher::extra::initialize_shared_dispatcher(
       pqrs::osx::autorelease_pool::execute_with_autorelease_pool);
-  pqrs::cf::run_loop_thread::extra::initialize_shared_run_loop_thread(
-      pqrs::cf::run_loop_thread::failure_policy::abort,
-      pqrs::osx::autorelease_pool::execute_with_autorelease_pool);
   pqrs::osx::iokit_service_monitor::initialize_shared_run_loop_thread(
+      pqrs::cf::run_loop_thread::failure_policy::abort);
+  pqrs::osx::iokit_hid_device_events_monitor::initialize_shared_run_loop_thread(
       pqrs::cf::run_loop_thread::failure_policy::abort);
 
   [self.iokitHIDValueExample initializeIOKitHIDValueExample];
@@ -31,8 +31,8 @@
 - (void)applicationWillTerminate:(NSNotification*)notification {
   [self.iokitHIDValueExample terminateIOKitHIDValueExample];
 
+  pqrs::osx::iokit_hid_device_events_monitor::terminate_shared_run_loop_thread();
   pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
-  pqrs::cf::run_loop_thread::extra::terminate_shared_run_loop_thread();
   pqrs::dispatcher::extra::terminate_shared_dispatcher();
 }
 

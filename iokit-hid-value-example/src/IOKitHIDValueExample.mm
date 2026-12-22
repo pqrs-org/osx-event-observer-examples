@@ -140,8 +140,8 @@
                                                                                                                       .device_terminated = std::move(on_device_terminated),
                                                                                                                       .error_occurred = std::move(on_error_occurred),
                                                                                                                   }));
-  if (!self.hidManager || !self.hidManager->async_start()) {
-    [self updateEventStrings:@"Failed to start HID manager"];
+  if (!self.hidManager) {
+    [self updateEventStrings:@"Failed to create HID manager"];
   }
 }
 

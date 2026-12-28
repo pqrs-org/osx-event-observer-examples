@@ -1,6 +1,6 @@
 #pragma once
 
-// pqrs::osx::iokit_hid_manager v10.0.0
+// pqrs::osx::iokit_hid_manager v12.0.0
 
 // (C) Copyright Takayama Fumihiko 2018.
 // Distributed under the Boost Software License, Version 1.0.
@@ -14,20 +14,20 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <pqrs/cf/number.hpp>
 #include <pqrs/gsl.hpp>
 #include <pqrs/hid.hpp>
 #include <pqrs/osx/iokit_service_monitor.hpp>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace pqrs::osx {
@@ -39,7 +39,7 @@ namespace pqrs::osx {
 // ~manager() ->          | disconnect monitors ->     | dispose IOKit
 //                        | wait for cleanup           |
 //
-// Device retries and delayed matches also run on the dispatcher. A monitor
+// Device creation retries and match notifications run on the dispatcher. A monitor
 // callback retains callback_state while invoking handlers. Destruction from a
 // handler aborts; destruction on another thread disables new handler calls and
 // waits for an in-flight handler to finish.
@@ -57,11 +57,35 @@ public:
     std::function<void(const std::string&, kern_return)> error_occurred{};
   };
 
+  enum class make_error {
+    invalid_matching_dictionary,
+    matching_dictionary_copy_failed,
+    dispatcher_unavailable,
+  };
+
+  [[nodiscard]] static std::string_view make_error_message(make_error error) noexcept {
+    switch (error) {
+      case make_error::invalid_matching_dictionary:
+        return "Invalid IOKit matching dictionary";
+      case make_error::matching_dictionary_copy_failed:
+        return "Failed to copy IOKit matching dictionary";
+      case make_error::dispatcher_unavailable:
+        return "Dispatcher is unavailable";
+    }
+    return "Unknown IOKit factory error";
+  }
+
+  struct make_parameters final {
+    std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher;
+    std::vector<cf::cf_ptr<CFDictionaryRef>> matching_dictionaries;
+    iokit_hid_manager::handlers handlers{};
+  };
+
   iokit_hid_manager(const iokit_hid_manager&) = delete;
 
   // Snapshot matching dictionaries and own the handlers for this manager's
-  // lifetime. Null dictionaries are ignored. Return nullptr if a non-null
-  // dictionary is invalid or cannot be copied. Standard C++ allocation
+  // lifetime. Null dictionaries are ignored. Return an unexpected make_error
+  // if a non-null dictionary is invalid or cannot be copied. Standard C++ allocation
   // failures may still throw. Handlers run on the dispatcher; destroying the
   // manager from a handler aborts. Handler exceptions propagate to the
   // dispatcher's execution wrapper after the current notification. Initialize
@@ -69,24 +93,27 @@ public:
   // after destroying all managers. Monitoring starts automatically. Handlers
   // can run before make() returns when called outside the dispatcher thread.
   // Monitor creation failures are retried here; native setup failures are
-  // retried by iokit_service_monitor. Return nullptr if the dispatcher does
-  // not accept the start request; success does not guarantee native setup.
-  [[nodiscard]] static std::unique_ptr<iokit_hid_manager> make(
-      std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
-      const std::vector<cf::cf_ptr<CFDictionaryRef>>& matching_dictionaries,
-      handlers callbacks,
-      pqrs::dispatcher::duration device_matched_delay = pqrs::dispatcher::duration(0)) {
-    auto snapshots = snapshot_matching_dictionaries(matching_dictionaries);
+  // retried by iokit_service_monitor. Return an unexpected make_error if the
+  // dispatcher is unavailable or rejects startup. Success does not guarantee
+  // native setup.
+  // Matches are queued as soon as IOHIDDeviceCreate succeeds. The caller
+  // controls when to open a detected device.
+  [[nodiscard]] static std::expected<std::unique_ptr<iokit_hid_manager>, make_error> make(make_parameters parameters) {
+    auto dispatcher = parameters.dispatcher.lock();
+    if (!dispatcher) {
+      return std::unexpected(make_error::dispatcher_unavailable);
+    }
+    auto snapshots = snapshot_matching_dictionaries(parameters.matching_dictionaries);
     if (!snapshots) {
-      return nullptr;
+      return std::unexpected(snapshots.error());
     }
     auto manager = std::unique_ptr<iokit_hid_manager>(new iokit_hid_manager(
-        std::move(weak_dispatcher), std::move(*snapshots),
-        std::move(callbacks), device_matched_delay));
+        dispatcher, std::move(*snapshots),
+        std::move(parameters.handlers)));
     if (!manager->enqueue_to_dispatcher([ptr = manager.get()] {
           ptr->start();
         })) {
-      return nullptr;
+      return std::unexpected(make_error::dispatcher_unavailable);
     }
     return manager;
   }
@@ -95,8 +122,6 @@ public:
   // Destruction from one of this manager's handlers aborts.
   // Native cleanup completes on the shared service-monitor run loop.
   ~iokit_hid_manager() override;
-
-  void async_set_device_matched_delay(pqrs::dispatcher::duration value);
 
   // Return nullptr if the dictionary or any required number cannot be created.
   [[nodiscard]] static cf::cf_ptr<CFDictionaryRef> make_matching_dictionary(hid::usage_page::value_t hid_usage_page,
@@ -139,10 +164,9 @@ private:
 
   iokit_hid_manager(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
                     std::vector<cf::cf_ptr<CFDictionaryRef>> matching_dictionaries,
-                    handlers callbacks,
-                    pqrs::dispatcher::duration device_matched_delay);
+                    handlers callbacks);
 
-  static std::optional<std::vector<cf::cf_ptr<CFDictionaryRef>>> snapshot_matching_dictionaries(
+  static std::expected<std::vector<cf::cf_ptr<CFDictionaryRef>>, make_error> snapshot_matching_dictionaries(
       const std::vector<cf::cf_ptr<CFDictionaryRef>>& dictionaries) {
     std::vector<cf::cf_ptr<CFDictionaryRef>> snapshots;
     snapshots.reserve(dictionaries.size());
@@ -151,58 +175,21 @@ private:
         continue;
       }
       if (!CFPropertyListIsValid(*dictionary, kCFPropertyListBinaryFormat_v1_0)) {
-        return std::nullopt;
+        return std::unexpected(make_error::invalid_matching_dictionary);
       }
       auto snapshot = cf::adopt_cf_ptr(static_cast<CFDictionaryRef>(
           CFPropertyListCreateDeepCopy(kCFAllocatorDefault, *dictionary, kCFPropertyListImmutable)));
       if (!snapshot) {
-        return std::nullopt;
+        return std::unexpected(make_error::matching_dictionary_copy_failed);
       }
       snapshots.push_back(std::move(snapshot));
     }
     return snapshots;
   }
 
-  // Notifications are delivered synchronously, so payloads can borrow arguments.
-  struct matched_event final {
-    iokit_registry_entry_id::value_t id;
-    const cf::cf_ptr<IOHIDDeviceRef>& device;
-
-    void deliver(const handlers& callbacks) const {
-      if (callbacks.device_matched) {
-        callbacks.device_matched(id, device);
-      }
-    }
-  };
-
-  struct terminated_event final {
-    iokit_registry_entry_id::value_t id;
-
-    void deliver(const handlers& callbacks) const {
-      if (callbacks.device_terminated) {
-        callbacks.device_terminated(id);
-      }
-    }
-  };
-
-  struct error_event final {
-    const std::string& message;
-    kern_return result;
-
-    void deliver(const handlers& callbacks) const {
-      if (callbacks.error_occurred) {
-        callbacks.error_occurred(message, result);
-      }
-    }
-  };
-
-  using notification = std::variant<matched_event, terminated_event, error_event>;
-
   struct notification_state final {
-    explicit notification_state(handlers&& source) noexcept {
-      callbacks.device_matched.swap(source.device_matched);
-      callbacks.device_terminated.swap(source.device_terminated);
-      callbacks.error_occurred.swap(source.error_occurred);
+    explicit notification_state(handlers&& source) noexcept
+        : callbacks(std::move(source)) {
     }
 
     handlers callbacks;
@@ -223,7 +210,9 @@ private:
       });
     }
 
-    void deliver(const notification& event) {
+    // Delivery is synchronous, so the function may borrow its arguments.
+    template <typename Function>
+    void deliver(Function&& function) {
       {
         std::lock_guard lock(mutex);
         if (!active.load()) {
@@ -250,10 +239,7 @@ private:
         }
       } guard{*this};
 
-      std::visit([this](const auto& payload) {
-        payload.deliver(callbacks);
-      },
-                 event);
+      std::forward<Function>(function)(std::as_const(callbacks));
     }
   };
 
@@ -271,20 +257,14 @@ private:
     dispatcher::dispatcher_client_constructor_exception_guard guard_{*this};
 
     callback_state(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
-                   pqrs::not_null_shared_ptr_t<notification_state> notifications,
-                   dispatcher::duration device_matched_delay)
+                   pqrs::not_null_shared_ptr_t<notification_state> notifications)
         : dispatcher_client(std::move(weak_dispatcher)),
-          notifications_(std::move(notifications)),
-          device_matched_delay_(device_matched_delay) {
+          notifications_(std::move(notifications)) {
       guard_.initialize();
     }
 
     ~callback_state() override {
       detach_from_dispatcher();
-    }
-
-    void deliver_notification(const notification& event) {
-      notifications_->deliver(event);
     }
 
     void service_matched(size_t monitor_index,
@@ -315,7 +295,11 @@ private:
           const auto matched = it->second->matched;
           devices_.erase(it);
           if (matched) {
-            deliver_notification(terminated_event{id});
+            notifications_->deliver([&](const auto& callbacks) {
+              if (callbacks.device_terminated) {
+                callbacks.device_terminated(id);
+              }
+            });
           }
         }
       }
@@ -327,7 +311,7 @@ private:
       if (auto created = IOHIDDeviceCreate(kCFAllocatorDefault, *device->service)) {
         device->device = cf::adopt_cf_ptr(created);
         device->service.reset();
-        schedule_device_matched(id, device);
+        enqueue_device_matched(id, device);
         return;
       }
 
@@ -349,8 +333,8 @@ private:
       }
     }
 
-    void schedule_device_matched(iokit_registry_entry_id::value_t id,
-                                 const pqrs::not_null_shared_ptr_t<device_state>& device) {
+    void enqueue_device_matched(iokit_registry_entry_id::value_t id,
+                                const pqrs::not_null_shared_ptr_t<device_state>& device) {
       enqueue_to_dispatcher(
           [weak = weak_from_this(), id, device = pqrs::make_weak(device)] {
             if (auto state = weak.lock()) {
@@ -358,25 +342,29 @@ private:
                 state->notify_device_matched(id, *retained_device);
               }
             }
-          },
-          when_now() + device_matched_delay_);
+          });
     }
 
     void notify_device_matched(iokit_registry_entry_id::value_t registry_entry_id,
                                device_state& device) {
       // Finish updating state before notifying the caller.
       device.matched = true;
-      deliver_notification(matched_event{registry_entry_id, device.device});
+      notifications_->deliver([&](const auto& callbacks) {
+        if (callbacks.device_matched) {
+          callbacks.device_matched(registry_entry_id, device.device);
+        }
+      });
     }
 
     void notify_error(const std::string& message, kern_return result) {
-      if (notifications_->active.load()) {
-        deliver_notification(error_event{message, result});
-      }
+      notifications_->deliver([&](const auto& callbacks) {
+        if (callbacks.error_occurred) {
+          callbacks.error_occurred(message, result);
+        }
+      });
     }
 
     const pqrs::not_null_shared_ptr_t<notification_state> notifications_;
-    dispatcher::duration device_matched_delay_;
     std::unordered_map<iokit_registry_entry_id::value_t, pqrs::not_null_shared_ptr_t<device_state>> devices_;
   };
 
@@ -388,25 +376,27 @@ private:
         // The dispatcher is occupied by start(), so automatic monitor startup
         // cannot deliver a callback before new_services is installed.
         auto weak_state = std::weak_ptr(callback_state_);
-        auto created = iokit_service_monitor::make(weak_dispatcher_,
-                                                   *matching_dictionaries_[index],
-                                                   {
-                                                       .service_matched = [weak_state, index](auto id, const auto& service) {
-                                                         if (auto state = weak_state.lock()) {
-                                                           state->service_matched(index, id, service);
-                                                         }
-                                                       },
-                                                       .service_terminated = [weak_state, index](auto id) {
-                                                         if (auto state = weak_state.lock()) {
-                                                           state->service_terminated(index, id);
-                                                         }
-                                                       },
-                                                       .error_occurred = [weak_state](const auto& message, auto result) {
-                                                         if (auto state = weak_state.lock()) {
-                                                           state->notify_error(message, result);
-                                                         }
-                                                       },
-                                                   });
+        auto created = iokit_service_monitor::make({
+            .dispatcher = weak_dispatcher_,
+            .matching_dictionary = *matching_dictionaries_[index],
+            .handlers = {
+                .service_matched = [weak_state, index](auto id, const auto& service) {
+                  if (auto state = weak_state.lock()) {
+                    state->service_matched(index, id, service);
+                  }
+                },
+                .service_terminated = [weak_state, index](auto id) {
+                  if (auto state = weak_state.lock()) {
+                    state->service_terminated(index, id);
+                  }
+                },
+                .error_occurred = [weak_state](const auto& message, auto result) {
+                  if (auto state = weak_state.lock()) {
+                    state->notify_error(message, result);
+                  }
+                },
+            },
+        });
         if (!created) {
           enqueue_to_dispatcher(
               [this] {
@@ -415,10 +405,12 @@ private:
               when_now() + std::chrono::seconds(1));
           // make can fail if the shared run loop or dispatcher is unavailable,
           // or if the matching dictionary cannot be copied.
-          callback_state_->notify_error("Failed to create IOKit service monitor", kIOReturnError);
+          callback_state_->notify_error(std::string("Failed to create IOKit service monitor: ") +
+                                            std::string(iokit_service_monitor::make_error_message(created.error())),
+                                        kIOReturnError);
           return;
         }
-        new_services.push_back(std::move(created));
+        new_services.push_back(std::move(*created));
       }
       service_monitors_ = std::move(new_services);
     }
@@ -432,12 +424,11 @@ private:
 
 inline iokit_hid_manager::iokit_hid_manager(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
                                             std::vector<cf::cf_ptr<CFDictionaryRef>> matching_dictionaries,
-                                            handlers callbacks,
-                                            pqrs::dispatcher::duration device_matched_delay)
+                                            handlers callbacks)
     : dispatcher_client(weak_dispatcher),
       matching_dictionaries_(std::move(matching_dictionaries)),
       notifications_(std::make_shared<notification_state>(std::move(callbacks))),
-      callback_state_(std::make_shared<callback_state>(weak_dispatcher, notifications_, device_matched_delay)) {
+      callback_state_(std::make_shared<callback_state>(weak_dispatcher, notifications_)) {
   dispatcher_client_constructor_exception_guard_.initialize();
 }
 
@@ -451,11 +442,4 @@ inline iokit_hid_manager::~iokit_hid_manager() {
   });
 }
 
-inline void iokit_hid_manager::async_set_device_matched_delay(pqrs::dispatcher::duration value) {
-  enqueue_to_dispatcher([weak = std::weak_ptr(callback_state_), value] {
-    if (auto state = weak.lock()) {
-      state->device_matched_delay_ = value;
-    }
-  });
-}
 } // namespace pqrs::osx

@@ -5,26 +5,36 @@
 // (See https://www.boost.org/LICENSE_1_0.txt)
 
 #include <atomic>
+#include <cstdlib>
 #include <exception>
+#include <functional>
 #include <pqrs/signal_slot/signal.hpp>
-#include <tuple>
 #include <utility>
-#include <variant>
 
 namespace pqrs::osx {
-// Hold signals separately from the public object so an in-flight callback
-// can finish even if it releases the last owner of the monitor.
-struct iokit_hid_device_events_monitor::delivery final : dispatcher::dispatcher_client,
-                                                         std::enable_shared_from_this<delivery> {
-  dispatcher::dispatcher_client_constructor_exception_guard guard{*this};
+// The monitor owns this endpoint until native work and dispatcher delivery stop.
+struct iokit_hid_device_events_monitor::delivery final : dispatcher::dispatcher_client {
+  dispatcher::dispatcher_client_constructor_exception_guard guard_{*this};
 
   explicit delivery(std::weak_ptr<dispatcher::dispatcher> dispatcher)
       : dispatcher_client(std::move(dispatcher)) {
-    guard.initialize();
+    guard_.initialize();
   }
 
   ~delivery() override {
     detach_from_dispatcher();
+  }
+
+  void abort_if_in_notification_callback() const noexcept {
+    for (auto scope = notification_scope::current_; scope; scope = scope->previous_) {
+      if (scope->owner_ == this) {
+        std::abort();
+      }
+    }
+  }
+
+  void set_initial_callbacks(handlers& callbacks) {
+    initial_subscription_ = connect(callbacks);
   }
 
   [[nodiscard]] bool can_deliver() const {
@@ -33,16 +43,12 @@ struct iokit_hid_device_events_monitor::delivery final : dispatcher::dispatcher_
 
   template <typename Function>
   bool post(Function function) {
-    if (!active) {
-      return false;
-    }
-    // Keep the client attached until queued work releases its captures.
-    // Detaching earlier would destroy captures under the dispatcher lock.
-    return enqueue_to_dispatcher([self = shared_from_this(), function = std::move(function)] {
-      if (self->active) {
-        function(*self);
-      }
-    });
+    return active &&
+           enqueue_to_dispatcher([this, function = std::move(function)] {
+             if (active) {
+               function(*this);
+             }
+           });
   }
 
   [[nodiscard]] signal_slot::scoped_connection connect(handlers& callbacks) {
@@ -51,26 +57,16 @@ struct iokit_hid_device_events_monitor::delivery final : dispatcher::dispatcher_
       return {};
     }
 
-    auto stored = std::make_shared<handlers>();
-    stored->started.swap(callbacks.started);
-    stored->stopped.swap(callbacks.stopped);
-    stored->device_removed.swap(callbacks.device_removed);
-    stored->input_values_arrived.swap(callbacks.input_values_arrived);
-    stored->input_report_arrived.swap(callbacks.input_report_arrived);
-    stored->error_occurred.swap(callbacks.error_occurred);
+    auto stored = std::make_shared<handlers>(std::move(callbacks));
 
     if (!active) {
       return {};
     }
 
-    return notifications_.connect([weak = weak_from_this(), stored = std::move(stored)](const notification& event, std::exception_ptr& first_error) {
-      if (auto self = weak.lock(); self && self->active) {
+    return notifications_.connect([this, stored = std::move(stored)](const notification& event, std::exception_ptr& first_error) {
+      if (active) {
         try {
-          std::visit(
-              [&](const auto& payload) {
-                payload.deliver(*stored);
-              },
-              event);
+          event(*stored);
         } catch (...) {
           if (!first_error) {
             first_error = std::current_exception();
@@ -81,62 +77,67 @@ struct iokit_hid_device_events_monitor::delivery final : dispatcher::dispatcher_
   }
 
   void started(const started_event& event) {
-    deliver(started_notification{{event}});
+    deliver<&handlers::started>(event);
   }
 
   void stopped(const stopped_event& event) {
-    deliver(stopped_notification{{event}});
+    deliver<&handlers::stopped>(event);
   }
 
   void device_removed() {
-    deliver(removed_notification{});
+    deliver<&handlers::device_removed>();
   }
 
   void input_values_arrived(const input_values& event) {
-    deliver(values_notification{{event}});
+    deliver<&handlers::input_values_arrived>(event);
   }
 
   void input_report_arrived(const input_report& event) {
-    deliver(report_notification{{event}});
+    deliver<&handlers::input_report_arrived>(event);
   }
 
   void error_occurred(const error_event& event) {
-    deliver(error_notification{{event}});
+    deliver<&handlers::error_occurred>(event);
   }
 
   std::atomic<bool> active{true};
   std::atomic<bool> seized{false};
 
 private:
-  // Notification payloads are borrowed only for synchronous delivery.
+  // Subscribers share one signal; its function borrows arguments only during
+  // synchronous emission. The handler member is selected at compile time.
+  using notification = std::function<void(const handlers&)>;
+
   template <auto Member, typename... Args>
-  struct handler_notification final {
-    std::tuple<const Args&...> args;
+  void deliver(const Args&... args) {
+    notification_scope scope(*this);
 
-    void deliver(const handlers& callbacks) const {
-      if (const auto& handler = callbacks.*Member) {
-        std::apply(handler, args);
-      }
-    }
-  };
-
-  using started_notification = handler_notification<&handlers::started, started_event>;
-  using stopped_notification = handler_notification<&handlers::stopped, stopped_event>;
-  using removed_notification = handler_notification<&handlers::device_removed>;
-  using values_notification = handler_notification<&handlers::input_values_arrived, input_values>;
-  using report_notification = handler_notification<&handlers::input_report_arrived, input_report>;
-  using error_notification = handler_notification<&handlers::error_occurred, error_event>;
-  using notification = std::variant<started_notification, stopped_notification, removed_notification,
-                                    values_notification, report_notification, error_notification>;
-
-  void deliver(const notification& event) {
     std::exception_ptr first_error;
-    notifications_(event, first_error);
+    notifications_([&](const handlers& callbacks) {
+      if (const auto& handler = callbacks.*Member) {
+        handler(args...);
+      }
+    },
+                   first_error);
     if (first_error) {
       std::rethrow_exception(first_error);
     }
   }
 
+  struct notification_scope final {
+    explicit notification_scope(delivery& owner) noexcept
+        : owner_(&owner), previous_(std::exchange(current_, this)) {}
+
+    ~notification_scope() {
+      current_ = previous_;
+    }
+
+    delivery* owner_;
+    notification_scope* previous_;
+    inline static thread_local notification_scope* current_{nullptr};
+  };
+
   signal_slot::signal<void(const notification&, std::exception_ptr&)> notifications_;
+  signal_slot::scoped_connection initial_subscription_;
 };
 } // namespace pqrs::osx

@@ -10,7 +10,6 @@
 #include <mutex>
 #include <pqrs/cf/run_loop_thread.hpp>
 #include <pqrs/osx/autorelease_pool.hpp>
-#include <pqrs/thread_wait.hpp>
 #include <utility>
 
 namespace pqrs::osx::detail {
@@ -82,28 +81,14 @@ public:
     std::shared_ptr<cf::run_loop_thread> thread;
     {
       std::lock_guard lock(mutex_);
-      if (!thread_ || stopping_) {
+      if (!thread_ || stopping_ || active_states_ != 0) {
         std::abort();
       }
-      thread = thread_;
+      thread = std::exchange(thread_, {});
       stopping_ = true;
     }
     if (CFRunLoopGetCurrent() == thread->get_run_loop()) {
       std::abort();
-    }
-
-    // Monitor destruction queues native cleanup. Wait for those blocks before
-    // checking leases, so callers can terminate immediately after destruction.
-    auto drained = make_thread_wait();
-    thread->enqueue(^{ drained->notify(); });
-    drained->wait_notice();
-
-    {
-      std::lock_guard lock(mutex_);
-      if (active_states_ != 0) {
-        std::abort();
-      }
-      thread_.reset();
     }
     thread->terminate();
     {

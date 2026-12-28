@@ -5,6 +5,7 @@
 // (See https://www.boost.org/LICENSE_1_0.txt)
 
 #include <IOKit/hid/IOHIDValue.h>
+#include <gsl/util>
 
 namespace pqrs::osx {
 inline void iokit_hid_device_events_monitor::run_loop_state::schedule_device() {
@@ -73,7 +74,7 @@ inline void iokit_hid_device_events_monitor::run_loop_state::release_values_queu
 }
 
 inline void iokit_hid_device_events_monitor::run_loop_state::drain_values() {
-  if (!connection_ || !values_queue_ || !notifications_->active || automatic_release_) {
+  if (!connection_ || !values_queue_ || !notifications_.active || automatic_release_) {
     return;
   }
 
@@ -106,12 +107,10 @@ inline void iokit_hid_device_events_monitor::run_loop_state::drain_values() {
   }
   if (batch_full && !drain_scheduled_) {
     drain_scheduled_ = true;
-    auto weak = weak_from_this();
-    auto id = connection_->id;
-    run_loop_lease_.thread()->enqueue(^{
-      if (auto self = weak.lock(); self && self->connection_ && self->connection_->id == id) {
-        self->drain_scheduled_ = false;
-        self->drain_values();
+    post_native([](run_loop_state& self) {
+      if (self.connection_) {
+        self.drain_scheduled_ = false;
+        self.drain_values();
       }
     });
   }
@@ -126,7 +125,7 @@ inline bool iokit_hid_device_events_monitor::run_loop_state::can_queue_input(siz
   if (automatic_release_) {
     return false;
   }
-  if (queued_input_sequence_ - completed_input_sequence_.load() >= maximum_pending_input_batches_ ||
+  if (pending_input_batches_.load() >= maximum_pending_input_batches_ ||
       input_bytes > maximum_pending_input_bytes_ - pending_input_bytes_.load()) {
     note_input_overrun();
     return false;
@@ -137,41 +136,25 @@ inline bool iokit_hid_device_events_monitor::run_loop_state::can_queue_input(siz
 
 template <typename Function>
 inline void iokit_hid_device_events_monitor::run_loop_state::post_input(Function function, size_t input_bytes) {
+  ++pending_input_batches_;
   pending_input_bytes_ += input_bytes;
-  auto weak = weak_from_this();
-  auto sequence = queued_input_sequence_ + 1;
-  if (notifications_->post([weak, sequence, input_bytes, function = std::move(function)](delivery& output) {
-        try {
-          function(output);
-        } catch (...) {
-          if (auto self = weak.lock()) {
-            self->input_delivered(sequence, input_bytes);
-          }
-          throw;
-        }
-        if (auto self = weak.lock()) {
-          self->input_delivered(sequence, input_bytes);
-        }
+  // Destruction keeps native state alive until dispatcher detach has waited
+  // for running acknowledgements and canceled queued input.
+  auto self = this;
+  if (!notifications_.post([self, input_bytes, function = std::move(function)](delivery& output) {
+        auto release_input = gsl::finally([self, input_bytes] {
+          self->release_pending_input(input_bytes);
+        });
+        function(output);
       })) {
-    queued_input_sequence_ = sequence;
-  } else {
-    pending_input_bytes_ -= input_bytes;
+    release_pending_input(input_bytes);
     schedule_release_after_delivery_failure();
   }
 }
 
-inline void iokit_hid_device_events_monitor::run_loop_state::input_delivered(uint64_t sequence, size_t input_bytes) {
+inline void iokit_hid_device_events_monitor::run_loop_state::release_pending_input(size_t input_bytes) {
   pending_input_bytes_ -= input_bytes;
-  completed_input_sequence_ = sequence;
-  if (watching_stop_ && !stop_wakeup_pending_.exchange(true)) {
-    auto weak = weak_from_this();
-    run_loop_lease_.thread()->enqueue(^{
-      if (auto self = weak.lock()) {
-        self->stop_wakeup_pending_ = false;
-        self->try_pending_stop();
-      }
-    });
-  }
+  --pending_input_batches_;
 }
 
 inline void iokit_hid_device_events_monitor::run_loop_state::static_values_callback(void* context, IOReturn result, void*) {
@@ -191,7 +174,7 @@ inline void iokit_hid_device_events_monitor::run_loop_state::static_input_report
                                                                                           uint8_t* report,
                                                                                           CFIndex length) {
   auto self = static_cast<run_loop_state*>(context);
-  if (!self->connection_ || !self->notifications_->active || self->automatic_release_) {
+  if (!self->connection_ || !self->notifications_.active || self->automatic_release_) {
     return;
   }
   if (result != kIOReturnSuccess) {

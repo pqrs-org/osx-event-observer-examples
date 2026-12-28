@@ -4,7 +4,7 @@
 #include <pqrs/osx/iokit_hid_device_events_monitor.hpp>
 #include <pqrs/osx/iokit_hid_manager.hpp>
 #include <pqrs/osx/iokit_hid_value.hpp>
-#include <pqrs/signal_slot/scoped_connection.hpp>
+#include <utility>
 
 @interface IOKitHIDValueExample ()
 
@@ -13,7 +13,6 @@
 @property NSUInteger counter;
 @property std::shared_ptr<pqrs::osx::iokit_hid_manager> hidManager;
 @property std::shared_ptr<std::unordered_map<pqrs::osx::iokit_registry_entry_id::value_t, std::shared_ptr<pqrs::osx::iokit_hid_device_events_monitor>>> monitors;
-@property std::shared_ptr<std::unordered_map<pqrs::osx::iokit_registry_entry_id::value_t, pqrs::signal_slot::scoped_connection>> monitorSubscriptions;
 
 @end
 
@@ -22,7 +21,6 @@
 - (void)initializeIOKitHIDValueExample {
   self.eventStrings = [NSMutableArray new];
   self.monitors = std::make_shared<std::unordered_map<pqrs::osx::iokit_registry_entry_id::value_t, std::shared_ptr<pqrs::osx::iokit_hid_device_events_monitor>>>();
-  self.monitorSubscriptions = std::make_shared<std::unordered_map<pqrs::osx::iokit_registry_entry_id::value_t, pqrs::signal_slot::scoped_connection>>();
 
   std::vector<pqrs::cf::cf_ptr<CFDictionaryRef>> matching_dictionaries{
       pqrs::osx::iokit_hid_manager::make_matching_dictionary(
@@ -74,59 +72,62 @@
         }
       }
 
-      auto m = std::make_shared<pqrs::osx::iokit_hid_device_events_monitor>(pqrs::dispatcher::extra::get_shared_dispatcher(),
-                                                                            *device_ptr);
-      (*self.monitors)[registry_entry_id] = m;
-
-      auto subscription = m->connect({
-          .started = [self, registry_entry_id, device_name](const auto& event) {
-            [self updateEventStrings:[NSString stringWithFormat:@"started: %llu %s",
-                                                                type_safe::get(registry_entry_id),
-                                                                device_name.c_str()]];
+      self.monitors->erase(registry_entry_id);
+      auto result = pqrs::osx::iokit_hid_device_events_monitor::make({
+          .dispatcher = pqrs::dispatcher::extra::get_shared_dispatcher(),
+          .device = *device_ptr,
+          .options = {
+              .open_retry_interval = std::chrono::milliseconds(3000),
           },
+          .handlers = {
+              .started = [self, registry_entry_id, device_name](const auto& event) {
+                [self updateEventStrings:[NSString stringWithFormat:@"started: %llu %s",
+                                                                    type_safe::get(registry_entry_id),
+                                                                    device_name.c_str()]];
+              },
 
-          .stopped = [self, registry_entry_id, device_name](const auto& event) {
-            [self updateEventStrings:[NSString stringWithFormat:@"stopped: %llu %s",
-                                                                type_safe::get(registry_entry_id),
-                                                                device_name.c_str()]];
-          },
+              .stopped = [self, registry_entry_id, device_name](const auto& event) {
+                [self updateEventStrings:[NSString stringWithFormat:@"stopped: %llu %s",
+                                                                    type_safe::get(registry_entry_id),
+                                                                    device_name.c_str()]];
+              },
 
-          .input_values_arrived = [self, registry_entry_id](const auto& input) {
-            for (const auto& value_ptr : *input.values) {
-              pqrs::osx::iokit_hid_value hid_value(*value_ptr);
+              .input_values_arrived = [self, registry_entry_id](const auto& input) {
+                for (const auto& value_ptr : *input.values) {
+                  pqrs::osx::iokit_hid_value hid_value(*value_ptr);
 
-              if (auto usage_page = hid_value.get_usage_page()) {
-                if (auto usage = hid_value.get_usage()) {
-                  [self updateEventStrings:[NSString stringWithFormat:@"eid:%lld t:%lld value: (UsagePage,Usage):(%d,%d) %ld",
-                                                                      type_safe::get(registry_entry_id),
-                                                                      type_safe::get(hid_value.get_time_stamp()),
-                                                                      type_safe::get(*usage_page),
-                                                                      type_safe::get(*usage),
-                                                                      static_cast<long>(hid_value.get_integer_value())]];
+                  if (auto usage_page = hid_value.get_usage_page()) {
+                    if (auto usage = hid_value.get_usage()) {
+                      [self updateEventStrings:[NSString stringWithFormat:@"eid:%lld t:%lld value: (UsagePage,Usage):(%d,%d) %ld",
+                                                                          type_safe::get(registry_entry_id),
+                                                                          type_safe::get(hid_value.get_time_stamp()),
+                                                                          type_safe::get(*usage_page),
+                                                                          type_safe::get(*usage),
+                                                                          static_cast<long>(hid_value.get_integer_value())]];
+                    }
+                  }
                 }
-              }
-            }
-          },
+              },
 
-          .error_occurred = [self, device_name](const auto& error) {
-            [self updateEventStrings:[NSString stringWithFormat:@"error_occurred: %s %s %s",
-                                                                std::string(error.message()).c_str(),
-                                                                error.code.to_string().c_str(),
-                                                                device_name.c_str()]];
+              .error_occurred = [self, device_name](const auto& error) {
+                [self updateEventStrings:[NSString stringWithFormat:@"error_occurred: %s %s %s",
+                                                                    std::string(error.message()).c_str(),
+                                                                    error.code.to_string().c_str(),
+                                                                    device_name.c_str()]];
+              },
           },
       });
-      self.monitorSubscriptions->insert_or_assign(registry_entry_id, std::move(subscription));
-
-      if (m->async_start(kIOHIDOptionsTypeNone,
-                         std::chrono::milliseconds(3000)) != pqrs::osx::iokit_hid_device_events_monitor::submission_status::accepted) {
-        [self updateEventStrings:@"Failed to start HID input monitor"];
+      if (!result) {
+        [self updateEventStrings:[NSString stringWithFormat:@"Failed to create HID input monitor: %s",
+                                                            std::string(pqrs::osx::iokit_hid_device_events_monitor::make_error_message(result.error())).c_str()]];
+        return;
       }
+      (*self.monitors)[registry_entry_id] = std::shared_ptr<pqrs::osx::iokit_hid_device_events_monitor>(std::move(*result));
     }
   };
 
   auto on_device_terminated = [self](auto&& registry_entry_id) {
     [self updateEventStrings:[NSString stringWithFormat:@"device terminated: %llu", type_safe::get(registry_entry_id)]];
-    self.monitorSubscriptions->erase(registry_entry_id);
     self.monitors->erase(registry_entry_id);
   };
 
@@ -134,21 +135,26 @@
     [self updateEventStrings:[NSString stringWithFormat:@"error_occurred: %s", message.c_str()]];
   };
 
-  self.hidManager = std::shared_ptr<pqrs::osx::iokit_hid_manager>(
-      pqrs::osx::iokit_hid_manager::make(pqrs::dispatcher::extra::get_shared_dispatcher(), matching_dictionaries, {
-                                                                                                                      .device_matched = std::move(on_device_matched),
-                                                                                                                      .device_terminated = std::move(on_device_terminated),
-                                                                                                                      .error_occurred = std::move(on_error_occurred),
-                                                                                                                  }));
-  if (!self.hidManager) {
-    [self updateEventStrings:@"Failed to create HID manager"];
+  auto result = pqrs::osx::iokit_hid_manager::make({
+      .dispatcher = pqrs::dispatcher::extra::get_shared_dispatcher(),
+      .matching_dictionaries = std::move(matching_dictionaries),
+      .handlers = {
+          .device_matched = std::move(on_device_matched),
+          .device_terminated = std::move(on_device_terminated),
+          .error_occurred = std::move(on_error_occurred),
+      },
+  });
+  if (!result) {
+    [self updateEventStrings:[NSString stringWithFormat:@"Failed to create HID manager: %s",
+                                                        std::string(pqrs::osx::iokit_hid_manager::make_error_message(result.error())).c_str()]];
+    return;
   }
+  self.hidManager = std::shared_ptr<pqrs::osx::iokit_hid_manager>(std::move(*result));
 }
 
 - (void)terminateIOKitHIDValueExample {
-  // Stop manager callbacks before releasing monitors and their subscriptions.
+  // Stop manager callbacks before releasing monitors.
   self.hidManager = nullptr;
-  self.monitorSubscriptions->clear();
   self.monitors->clear();
 }
 

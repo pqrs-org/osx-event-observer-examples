@@ -1,6 +1,6 @@
 #pragma once
 
-// pqrs::osx::iokit_hid_device_events_monitor v8.0.0
+// pqrs::osx::iokit_hid_device_events_monitor v8.1.0
 
 // (C) Copyright Takayama Fumihiko 2018.
 // Distributed under the Boost Software License, Version 1.0.
@@ -19,7 +19,6 @@
 #include <pqrs/gsl.hpp>
 #include <pqrs/osx/chrono.hpp>
 #include <pqrs/osx/iokit_return.hpp>
-#include <pqrs/signal_slot/scoped_connection.hpp>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -196,12 +195,6 @@ public:
     iokit_hid_device_events_monitor::handlers handlers{};
   };
 
-  // The dispatcher invokes handlers. Omitted handlers are ignored.
-  // Reset or destroy the returned connection outside its callbacks.
-  // If a handler throws, delivery continues and the first exception is rethrown.
-  [[nodiscard]] signal_slot::scoped_connection connect(const handlers& callbacks);
-  [[nodiscard]] signal_slot::scoped_connection connect(handlers&& callbacks);
-
   iokit_hid_device_events_monitor(const iokit_hid_device_events_monitor&) = delete;
   iokit_hid_device_events_monitor& operator=(const iokit_hid_device_events_monitor&) = delete;
 
@@ -212,6 +205,8 @@ public:
   static void initialize_shared_run_loop_thread(cf::run_loop_thread::failure_policy failure_policy);
   static void terminate_shared_run_loop_thread();
 
+  // Handlers run on the dispatcher; omitted handlers are ignored. Exceptions
+  // propagate to the dispatcher after the current handler returns.
   // Observation starts automatically after installing handlers. They may run
   // before make returns; create and assign on the dispatcher when a handler
   // needs to reference the owning variable. Open options stay fixed for this

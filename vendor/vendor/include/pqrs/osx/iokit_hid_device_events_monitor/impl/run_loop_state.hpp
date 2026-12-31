@@ -26,11 +26,11 @@ class iokit_hid_device_events_monitor::run_loop_state final {
 public:
   run_loop_state(detail::iokit_hid_device_events_monitor_shared_run_loop_thread::lease run_loop_lease,
                  IOHIDDeviceRef device,
-                 const parameters& options,
+                 parameters options,
                  delivery& notifications)
       : run_loop_lease_(std::move(run_loop_lease)),
         device_(device),
-        parameters_(options),
+        parameters_(std::move(options)),
         notifications_(notifications) {
     if (!run_loop_lease_) {
       std::abort();
@@ -173,7 +173,6 @@ private:
       return;
     }
 
-    const auto& start = parameters_;
     auto device = device_.get_device();
     if (!device) {
       handle_removal(false);
@@ -188,7 +187,7 @@ private:
     if (parameters_.can_open) {
       bool allowed;
       try {
-        allowed = parameters_.can_open(start.open_options);
+        allowed = parameters_.can_open(parameters_.open_options);
       } catch (...) {
         if (can_start()) {
           report_failure({error_source::can_open, kIOReturnError});
@@ -199,10 +198,10 @@ private:
         return;
       }
       if (!allowed) {
-        if (start.open_retry_interval == std::chrono::milliseconds::zero()) {
+        if (parameters_.open_retry_interval == std::chrono::milliseconds::zero()) {
           finish_start();
         } else {
-          schedule_retry(start.open_retry_interval);
+          schedule_retry(parameters_.open_retry_interval);
         }
         return;
       }
@@ -224,7 +223,7 @@ private:
       finish_start();
       return;
     }
-    if ((start.open_options & kIOHIDOptionsTypeSeizeDevice) && !watch_dispatcher()) {
+    if ((parameters_.open_options & kIOHIDOptionsTypeSeizeDevice) && !watch_dispatcher()) {
       pause_values_queue();
       release_values_queue();
       report_failure({error_source::dispatcher_watch_timer, kIOReturnNoResources});
@@ -236,14 +235,14 @@ private:
       release_values_queue();
       return;
     }
-    iokit_return result = IOHIDDeviceOpen(*device, start.open_options);
+    iokit_return result = IOHIDDeviceOpen(*device, parameters_.open_options);
     if (!result) {
       pause_values_queue();
       release_values_queue();
       // IOKit can leave its user client open on kIOReturnExclusiveAccess.
       // Keep watching the dispatcher if rollback cannot close it.
       if (result.exclusive_access()) {
-        unannounced_open_options_ = start.open_options;
+        unannounced_open_options_ = parameters_.open_options;
         if (!close_connection(stop_reason::requested)) {
           return;
         }
@@ -252,7 +251,7 @@ private:
       }
       if (is_device_gone(result)) {
         handle_removal(false);
-      } else if (start.open_retry_interval == std::chrono::milliseconds::zero() ||
+      } else if (parameters_.open_retry_interval == std::chrono::milliseconds::zero() ||
                  is_permanent_open_error(result)) {
         report_failure({error_source::open_device, result});
       } else if (can_start()) {
@@ -260,7 +259,7 @@ private:
           last_open_error_ = result;
           publish_error({error_source::open_device, result});
         }
-        schedule_retry(start.open_retry_interval);
+        schedule_retry(parameters_.open_retry_interval);
       }
       return;
     }
@@ -274,7 +273,7 @@ private:
 
         // Keep watching the dispatcher until the unpublished native open
         // is closed. It must not deliver input even if rollback fails.
-        unannounced_open_options_ = start.open_options;
+        unannounced_open_options_ = parameters_.open_options;
         pause_values_queue();
         release_values_queue();
         if (close_connection(stop_reason::requested)) {
@@ -283,11 +282,9 @@ private:
         return;
       }
     }
-    connection_ = connection{start.open_options};
+    connection_ = connection{parameters_.open_options};
     notifications_.seized = connection_->seized();
-    if (!notifications_.post([event = started_event{*connection_}](delivery& output) {
-          output.started(event);
-        })) {
+    if (!notifications_.post_notification<&handlers::started>(started_event{*connection_})) {
       // The dispatcher may have stopped while IOKit was opening the device.
       if (close_connection(stop_reason::requested)) {
         finish_start();
@@ -363,9 +360,7 @@ private:
     automatic_release_.reset();
     if (auto closed = std::exchange(connection_, std::nullopt)) {
       notifications_.seized = false;
-      notifications_.post([event = stopped_event{*closed, reason}](delivery& output) {
-        output.stopped(event);
-      });
+      notifications_.post_notification<&handlers::stopped>(stopped_event{*closed, reason});
     }
   }
 
@@ -386,9 +381,7 @@ private:
     availability_ = availability::removed;
     discard_connection(attempt_close);
     unschedule_device();
-    notifications_.post([](delivery& output) {
-      output.device_removed();
-    });
+    notifications_.post_notification<&handlers::device_removed>();
     finish_start();
   }
 
@@ -439,9 +432,7 @@ private:
   }
 
   bool publish_error(error_event error) {
-    return notifications_.post([error](delivery& output) {
-      output.error_occurred(error);
-    });
+    return notifications_.post_notification<&handlers::error_occurred>(error);
   }
 
   bool make_values_queue();
@@ -469,7 +460,7 @@ private:
   std::mutex submission_mutex_;
   bool accepting_work_{true};
   iokit_hid_device device_;
-  parameters parameters_;
+  const parameters parameters_;
   delivery& notifications_;
   std::vector<uint8_t> report_buffer_;
   bool report_buffer_size_exceeded_{false};

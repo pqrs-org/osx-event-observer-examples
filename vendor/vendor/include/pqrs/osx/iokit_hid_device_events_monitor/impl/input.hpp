@@ -101,7 +101,7 @@ inline void iokit_hid_device_events_monitor::run_loop_state::drain_values() {
       return;
     }
     post_input([event = input_values{std::move(values), *connection_}](delivery& output) {
-      output.input_values_arrived(event);
+      output.deliver<&handlers::input_values_arrived>(event);
     },
                input_bytes);
   }
@@ -203,7 +203,7 @@ inline void iokit_hid_device_events_monitor::run_loop_state::handle_report(uint3
   }
   auto bytes = std::make_shared<const std::vector<uint8_t>>(report.begin(), report.end());
   post_input([event = input_report{id, std::move(bytes), time_stamp, *connection_}](delivery& output) {
-    output.input_report_arrived(event);
+    output.deliver<&handlers::input_report_arrived>(event);
   },
              report.size());
 }
@@ -211,7 +211,7 @@ inline void iokit_hid_device_events_monitor::run_loop_state::handle_report(uint3
 inline void iokit_hid_device_events_monitor::run_loop_state::post_report_error(error_event error) {
   if (can_queue_input()) {
     post_input([error](delivery& output) {
-      output.error_occurred(error);
+      output.deliver<&handlers::error_occurred>(error);
     });
   }
 }

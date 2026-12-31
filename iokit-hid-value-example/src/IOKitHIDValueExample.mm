@@ -54,7 +54,8 @@
           pqrs::hid::usage::consumer::programmable_buttons),
   };
 
-  auto on_device_matched = [self](auto&& registry_entry_id, auto&& device_ptr) {
+  auto on_device_matched = [self](auto&& registry_entry_id,
+                                  auto&& device_ptr) {
     if (device_ptr) {
       std::string device_name;
 
@@ -131,7 +132,8 @@
     self.monitors->erase(registry_entry_id);
   };
 
-  auto on_error_occurred = [self](auto&& message, auto&& kern_return) {
+  auto on_error_occurred = [self](auto&& message,
+                                  auto&& kern_return) {
     [self updateEventStrings:[NSString stringWithFormat:@"error_occurred: %s", message.c_str()]];
   };
 
